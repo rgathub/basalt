@@ -7,22 +7,18 @@ name: release-docker
 # Each platform is pushed without a tag, by its digest. The last job names the pair X.Y.Z, so a tag appears only when both are there. It
 # moves `latest` only when the tag is the repository's latest release, so a prerelease or a rebuilt older release leaves it alone.
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Published release tag to build the image of (v0.12.0)"
-        required: true
-        type: string
+  push:
+    branches: [trial/docker-image]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-docker-${{ inputs.tag }}
+  group: release-docker-trial
   cancel-in-progress: false
 
 env:
-  TAG: ${{ inputs.tag }}
+  TAG: v0.12.0
 
 jobs:
   check:
@@ -38,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then echo "::error::the tag is not vX.Y.Z"; exit 1; fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .html_url
+          gh api "repos/jesdga95/basalt/releases/tags/$TAG" --jq .html_url
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -67,6 +63,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - run: df -h /
       # the context is the checkout, whose .git gives the binaries their commit stamp
       - name: Build and push by digest
         id: build
@@ -79,6 +76,8 @@ jobs:
             org.opencontainers.image.version=${{ env.TAG }}
             org.opencontainers.image.licenses=MIT
           outputs: type=image,name=${{ needs.check.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+      - if: always()
+        run: df -h /; docker system df
       - name: Digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -117,10 +116,17 @@ jobs:
           IMAGE: ${{ needs.check.outputs.image }}
         run: |
           tags=(--tag "$IMAGE:${TAG#v}")
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          latest=$(gh api "repos/jesdga95/basalt/releases/latest" --jq .tag_name)
           if [ "$latest" = "$TAG" ]; then tags+=(--tag "$IMAGE:latest"); else echo "latest stays on $latest"; fi
           refs=()
           for f in digests/*; do refs+=("$IMAGE@sha256:${f##*/}"); done
           if [ "${#refs[@]}" -ne 2 ]; then echo "::error::expected two platforms, got ${#refs[@]}"; exit 1; fi
           docker buildx imagetools create "${tags[@]}" "${refs[@]}"
           docker buildx imagetools inspect "$IMAGE:${TAG#v}"
+      - name: Trial check
+        env:
+          IMAGE: ${{ needs.check.outputs.image }}
+        run: |
+          df -h /
+          docker run --rm --entrypoint basalt "$IMAGE:${TAG#v}" --version
+          docker image ls
